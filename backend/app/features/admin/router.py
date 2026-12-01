@@ -12,6 +12,7 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlmodel import func, select
 
@@ -77,16 +78,22 @@ async def _add_files(
             continue
         filename, pages = await read_pdf(f)
         title = filename.rsplit(".", 1)[0]
-        m, action, moved, d = add_material(
-            session,
-            course_id=course_id,
-            uploader_id=uploader_id,
-            kind=kind,
-            title=title,
-            filename=filename,
-            pages=pages,
-        )
-        session.flush()
+
+        def save(filename=filename, pages=pages, title=title):
+            r = add_material(
+                session,
+                course_id=course_id,
+                uploader_id=uploader_id,
+                kind=kind,
+                title=title,
+                filename=filename,
+                pages=pages,
+            )
+            session.flush()
+            return r
+
+        # 서버가 멈추지 않게 오래 걸리는 쪽 비교·저장은 스레드에서(materials.router 참고)
+        m, action, moved, d = await run_in_threadpool(save)
         results.append(
             UploadOut(
                 **_out(session, m).model_dump(),
