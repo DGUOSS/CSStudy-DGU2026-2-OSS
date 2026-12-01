@@ -335,6 +335,12 @@ def admin_delete_material(material_id: int, session: SessionDep, _: AdminUser) -
     for ch in session.exec(select(Chapter).where(Chapter.material_id == m.id)).all():
         ch.material_id = restored[0].id if restored else None
         session.add(ch)
+    # 오개념 설명도 이 자료 쪽을 근거로 가리킨다(#22 이후 자동 생성). 연결을 끊지 않으면 DB가 삭제를 거부한다
+    for x in session.exec(
+        select(Misconception).where(Misconception.source_material_id == m.id)
+    ).all():
+        x.source_material_id, x.source_page = None, None
+        session.add(x)
     _delete_all(
         session, session.exec(select(MaterialVote).where(MaterialVote.material_id == m.id)).all()
     )

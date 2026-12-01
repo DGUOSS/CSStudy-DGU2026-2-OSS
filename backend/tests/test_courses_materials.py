@@ -71,3 +71,18 @@ def test_upload_rejects_non_pdf(client, login, course_with_problems, enroll):
         data={"kind": "lecture", "title": "t"},
     )
     assert r.status_code == 400
+
+
+def test_diff_skips_materials_with_very_different_page_counts():
+    """856쪽 교재 같은 자료와는 쪽 비교를 하지 않는다(업로드 때 무료 서버 메모리 초과 방지)."""
+    from types import SimpleNamespace
+
+    from app.features.materials.versioning import diff_pages
+
+    page = "패킷 교환은 데이터를 작은 묶음으로 나누어 보낸다. " * 3
+    book = SimpleNamespace(id=1, pages=[page] + ["다른 내용의 교재 쪽입니다 " * 5] * 99)
+    lecture = SimpleNamespace(id=2, pages=[page, "다음 쪽 내용 " * 5])
+    d = diff_pages([page, "새로운 쪽입니다 " * 5], [book])
+    assert d.same == 0 and d.new == 2 and d.replaced == []  # 100쪽 vs 2쪽: 비교 안 함
+    d = diff_pages([page, "새로운 쪽입니다 " * 5], [lecture])
+    assert d.same == 1 and d.new == 1  # 쪽 수가 비슷하면 그대로 비교

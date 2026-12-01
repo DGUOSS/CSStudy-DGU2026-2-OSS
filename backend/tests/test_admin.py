@@ -108,6 +108,19 @@ def test_delete_latest_restores_previous(client, login, session, course_with_pro
     ch = course_with_problems["chapter"]
     ch.material_id = v2["id"]
     session.add(ch)
+    # 오개념 설명이 이 자료를 근거로 가리켜도 지울 수 있다(전에는 DB가 거부해 '요청에 실패했습니다')
+    from app.models import Misconception
+
+    mis = Misconception(
+        problem_id=prob.id,
+        wrong_choice_index=1,
+        label="혼동",
+        hypothesis="가설",
+        explanation="설명",
+        source_material_id=v2["id"],
+        source_page=2,
+    )
+    session.add(mis)
     session.commit()
     # 최신판을 지우면 1판이 다시 최신판, 문제 근거는 1판으로
     assert client.delete(f"/api/v1/admin/materials/{v2['id']}").status_code == 204
@@ -116,3 +129,4 @@ def test_delete_latest_restores_previous(client, login, session, course_with_pro
     p = session.get(Problem, prob.id)
     assert (p.source_material_id, p.source_page) == (v1["id"], 1)
     assert session.get(Chapter, ch.id).material_id == v1["id"]
+    assert session.get(Misconception, mis.id).source_material_id is None

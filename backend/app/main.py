@@ -43,7 +43,10 @@ def _startup_backfill() -> None:
         return
 
     def run() -> None:
+        from app.features.problems import generation
+
         structure.backfill(engine)
+        generation.resume_initial_fill(engine)  # 재시작으로 끊긴 새 단원 문제 채우기를 이어서
         misconceptions.backfill(engine)
 
     threading.Thread(target=run, daemon=True).start()
