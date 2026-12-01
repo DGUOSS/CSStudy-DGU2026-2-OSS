@@ -70,7 +70,7 @@ export function MaterialsTab({ courseId }: { courseId: number }) {
 
       {upload.data && (
         <div role="status" className="rounded-2xl bg-navy-tint px-5 py-4 text-sm font-bold text-navy">
-          {resultText(upload.data)}
+          {upload.data.map((r, i) => <div key={i}>{resultText(r)}</div>)}
         </div>
       )}
       <ErrorText error={upload.error} />
@@ -140,11 +140,12 @@ function UploadButton({ upload, label, small = false }: { upload: ReturnType<typ
         ref={fileRef}
         type="file"
         accept="application/pdf,.pdf"
+        multiple
         className="sr-only"
         onChange={(e) => {
-          const file = e.target.files?.[0]
-          if (!file) return
-          upload.mutate(file, {
+          const files = Array.from(e.target.files ?? [])
+          if (!files.length) return
+          upload.mutate(files, {
             onSettled: () => {
               // 같은 파일을 다시 골라도 onChange가 오게 비운다
               if (fileRef.current) fileRef.current.value = ''
@@ -178,7 +179,7 @@ export function ExamNotesPanel({ courseId }: { courseId: number }) {
       </div>
       {upload.data && (
         <div role="status" className="rounded-2xl bg-navy-tint px-5 py-3 text-sm font-bold text-navy">
-          {resultText(upload.data)}
+          {upload.data.map((r, i) => <div key={i}>{resultText(r)}</div>)}
         </div>
       )}
       <ErrorText error={upload.error ?? materials.error} />
@@ -191,18 +192,30 @@ export function ExamNotesPanel({ courseId }: { courseId: number }) {
 function useUpload(courseId: number, kind: Kind) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (file: File) => {
-      const form = new FormData()
-      form.append('file', file)
-      form.append('kind', kind)
-      return unwrap(
-        api.POST('/api/v1/courses/{course_id}/materials', {
-          params: { path: { course_id: courseId } },
-          // multipart는 openapi-fetch가 타입으로 표현하지 못해서 FormData를 그대로 보낸다
-          body: form as never,
-          bodySerializer: (b) => b as unknown as FormData,
-        }),
-      )
+    // 여러 파일을 고르면 하나씩 차례로 올린다(서버는 한 번에 한 파일)
+    mutationFn: async (files: File[]) => {
+      const results: Schemas['UploadOut'][] = []
+      for (const file of files) {
+        const form = new FormData()
+        form.append('file', file)
+        form.append('kind', kind)
+        try {
+          results.push(
+            await unwrap(
+              api.POST('/api/v1/courses/{course_id}/materials', {
+                params: { path: { course_id: courseId } },
+                // multipart는 openapi-fetch가 타입으로 표현하지 못해서 FormData를 그대로 보낸다
+                body: form as never,
+                bodySerializer: (b) => b as unknown as FormData,
+              }),
+            ),
+          )
+        } catch (e) {
+          const done = results.length ? ` (앞의 ${results.length}개는 올라갔습니다)` : ''
+          throw new Error(`'${file.name}' 올리기 실패${done}: ${e instanceof Error ? e.message : ''}`)
+        }
+      }
+      return results
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['courses', courseId] })
@@ -221,9 +234,9 @@ export function UploadForm({ courseId, kind: fixedKind }: { courseId: number; ki
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    const file = fileRef.current?.files?.[0]
-    if (file)
-      upload.mutate(file, {
+    const files = Array.from(fileRef.current?.files ?? [])
+    if (files.length)
+      upload.mutate(files, {
         onSuccess: () => {
           if (fileRef.current) fileRef.current.value = ''
         },
@@ -262,7 +275,8 @@ export function UploadForm({ courseId, kind: fixedKind }: { courseId: number; ki
           )}
           <div className="grid gap-2">
             <Label htmlFor="file">PDF 파일</Label>
-            <Input id="file" ref={fileRef} type="file" accept="application/pdf,.pdf" required />
+            <Input id="file" ref={fileRef} type="file" accept="application/pdf,.pdf" multiple required />
+            <p className="text-xs text-muted-foreground">여러 개를 한 번에 고를 수 있어요(Ctrl·Shift).</p>
           </div>
           <ErrorText error={upload.error} />
           <div className="flex items-center gap-3">
@@ -271,7 +285,7 @@ export function UploadForm({ courseId, kind: fixedKind }: { courseId: number; ki
               {upload.isPending ? '올리는 중…' : '올리기'}
             </Button>
             {upload.data && (
-              <span className="text-sm text-muted-foreground">{resultText(upload.data)}</span>
+              <span className="text-sm text-muted-foreground">{upload.data.map((r, i) => <div key={i}>{resultText(r)}</div>)}</span>
             )}
           </div>
         </form>
