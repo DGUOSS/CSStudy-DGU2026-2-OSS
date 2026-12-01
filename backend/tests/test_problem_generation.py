@@ -161,6 +161,32 @@ def test_initial_fill_only_empty_chapters_with_cap(session, course_with_problems
     assert g.fill_new_chapters(session.get_bind(), [empty.id]) == 0  # 키 없으면 안 돎
 
 
+def test_resume_fills_only_recent_empty_lecture_chapters(session, course_with_problems):
+    """서버 재시작으로 끊긴 처음 채우기: 최근 교안의 빈 단원만 다시 채운다."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.models import Chapter
+
+    cid = course_with_problems["course"].id
+    recent = Material(course_id=cid, kind="lecture", title="새 교안", filename="a.pdf", pages=["x"])
+    old = Material(
+        course_id=cid,
+        kind="lecture",
+        title="옛 교안",
+        filename="b.pdf",
+        pages=["y"],
+        created_at=datetime.now(UTC) - timedelta(days=g.RESUME_DAYS + 1),
+    )
+    session.add_all([recent, old])
+    session.flush()
+    empty = Chapter(course_id=cid, order=2, title="빈 단원", material_id=recent.id)
+    stale = Chapter(course_id=cid, order=3, title="오래된 빈 단원", material_id=old.id)
+    loose = Chapter(course_id=cid, order=4, title="교안 없는 단원")
+    session.add_all([empty, stale, loose])
+    session.commit()
+    assert g.unfilled_chapter_ids(session) == [empty.id]
+
+
 # ---------- 생성 흐름(가짜 모델) ----------
 
 

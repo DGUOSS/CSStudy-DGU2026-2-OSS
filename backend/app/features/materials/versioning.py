@@ -78,29 +78,46 @@ class Diff:
     replaced: list[int] = field(default_factory=list)  # 대체되는 기존 자료 id
 
 
+MAX_PAGE_RATIO = (
+    4  # 쪽 수가 이보다 크게 차이 나는 자료는 같은 자료의 판이 아니다(예: 37쪽 교안 vs 856쪽 교재)
+)
+
+
 def diff_pages(new_pages: list[str], olds: list[Material]) -> Diff:
-    """새 자료의 쪽을 기존 자료들의 쪽과 맞춰 본다."""
+    """새 자료의 쪽을 기존 자료들의 쪽과 맞춰 본다.
+
+    메모리를 아끼려고 기존 자료는 하나씩 3글자 묶음을 만들고 버린다. 쪽 수가 크게 다른 자료는 비교하지 않는다
+    (856쪽 교재와 매번 비교하다 무료 서버 메모리를 넘겨 업로드 중 서버가 다시 켜졌다)."""
     d = Diff()
-    old_grams = [(m, [_grams(p) for p in m.pages]) for m in olds]
-    covered: dict[int, set[int]] = {m.id: set() for m in olds}
-    for page in new_pages:
-        if len(_norm(page)) < MIN_PAGE_CHARS:
+    new = [_grams(p) if len(_norm(p)) >= MIN_PAGE_CHARS else None for p in new_pages]
+    n_real = sum(g is not None for g in new) or 1
+    best: list[tuple[float, tuple[int, int] | None]] = [(0.0, None)] * len(new)
+    for m in olds:
+        if (
+            not m.pages
+            or max(len(m.pages), n_real) / max(1, min(len(m.pages), n_real)) > MAX_PAGE_RATIO
+        ):
             continue
-        g = _grams(page)
-        best, best_at = 0.0, None
-        for m, pages in old_grams:
-            for i, og in enumerate(pages):
+        for i, p in enumerate(m.pages):
+            og = _grams(p)
+            for k, g in enumerate(new):
+                if g is None:
+                    continue
                 s = _sim(g, og)
-                if s > best:
-                    best, best_at = s, (m.id, i)
-        if best >= SAME_PAGE:
+                if s > best[k][0]:
+                    best[k] = (s, (m.id, i))
+    covered: dict[int, set[int]] = {m.id: set() for m in olds}
+    for g, (score, at) in zip(new, best, strict=True):
+        if g is None:
+            continue
+        if score >= SAME_PAGE:
             d.same += 1
-        elif best >= MODIFIED_PAGE:
+        elif score >= MODIFIED_PAGE:
             d.modified += 1
         else:
             d.new += 1
-        if best >= MODIFIED_PAGE and best_at:
-            covered[best_at[0]].add(best_at[1])
+        if score >= MODIFIED_PAGE and at:
+            covered[at[0]].add(at[1])
     for m in olds:
         real = [i for i, p in enumerate(m.pages) if len(_norm(p)) >= MIN_PAGE_CHARS]
         if real and len(covered[m.id] & set(real)) / len(real) >= COVER:

@@ -13,7 +13,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from threading import Lock
 
@@ -486,14 +486,15 @@ def fill_new_chapters(bind, chapter_ids: list[int]) -> int:
                 chapter = session.get(Chapter, chapter_id)
                 if chapter is None:
                     continue
-                has_mcq = session.exec(
-                    select(Problem.id).where(
-                        Problem.chapter_id == chapter_id, Problem.qtype == "mcq"
-                    )
-                ).first()
-                if has_mcq is not None:
-                    continue
                 with _lock_for(chapter.course_id):
+                    # 잠근 뒤에 본다: 서버를 켤 때 다시 채우기와 업로드 직후 채우기가 겹쳐도 두 번 만들지 않게
+                    has_mcq = session.exec(
+                        select(Problem.id).where(
+                            Problem.chapter_id == chapter_id, Problem.qtype == "mcq"
+                        )
+                    ).first()
+                    if has_mcq is not None:
+                        continue
                     report = generate_for_course(
                         session, chapter.course_id, 0, chapter_id, n=INITIAL_SIZE
                     )
@@ -502,6 +503,34 @@ def fill_new_chapters(bind, chapter_ids: list[int]) -> int:
             log.exception("Initial problem fill failed for chapter %s", chapter_id)
     log.info("새 단원 %d개에 문제 %d개를 처음 채움", len(chapter_ids), total)
     return total
+
+
+RESUME_DAYS = 3  # 서버를 켤 때 다시 채울 단원: 최근 며칠 안에 올라온 교안의 빈 단원만(비용이 끝없이 들지 않게)
+
+
+def unfilled_chapter_ids(session: Session) -> list[int]:
+    """처음 채우기가 끝나기 전에 서버가 다시 켜져(무료 서버 재시작·잠듦) 비어 남은 단원."""
+    since = datetime.now(UTC) - timedelta(days=RESUME_DAYS)
+    has_mcq = select(Problem.chapter_id).where(Problem.qtype == "mcq")
+    return list(
+        session.exec(
+            select(Chapter.id)
+            .join(Material, Material.id == Chapter.material_id)
+            .where(
+                Material.created_at >= since,
+                Material.kind == "lecture",
+                Chapter.id.not_in(has_mcq),  # type: ignore[union-attr]
+            )
+            .order_by(Chapter.id)
+            .limit(INITIAL_MAX_CHAPTERS)
+        ).all()
+    )
+
+
+def resume_initial_fill(bind) -> int:
+    with Session(bind) as session:
+        ids = unfilled_chapter_ids(session)
+    return fill_new_chapters(bind, ids) if ids else 0
 
 
 def spawn_initial_fill(bind, chapter_ids: list[int]) -> None:
