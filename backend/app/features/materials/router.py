@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlmodel import select
 
@@ -131,10 +132,18 @@ async def upload_material(
     """
     require_course_access(session, user, get_course_or_404(session, course_id))
     filename, pages = await read_pdf(file)
+    # 쪽 비교·DB 저장은 오래 걸리는 동기 작업이다. async 함수에서 그대로 돌리면 서버(작업자 1개)가 통째로 멈춰
+    # 헬스 체크까지 실패하고 Render가 서버를 다시 켠다(업로드가 '올리는 중'에서 끝나지 않던 원인). 스레드에서 돌린다.
+    return await run_in_threadpool(
+        _save_upload, session, course_id, user.id, kind, title, filename, pages, response
+    )
+
+
+def _save_upload(session, course_id, user_id, kind, title, filename, pages, response) -> UploadOut:
     material, action, relinked, diff = add_material(
         session,
         course_id=course_id,
-        uploader_id=user.id,
+        uploader_id=user_id,
         kind=kind,
         title=(title or "").strip() or filename,
         filename=filename,
@@ -166,7 +175,9 @@ async def read_pdf(file: UploadFile) -> tuple[str, list[str]]:
             status.HTTP_413_CONTENT_TOO_LARGE, f"{settings.max_upload_mb}MB 이하만 올릴 수 있습니다"
         )
     try:
-        return filename, extract_pages(data)
+        return filename, await run_in_threadpool(
+            extract_pages, data
+        )  # PDF 글 뽑기도 오래 걸려 스레드에서
     except PdfError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from None
 
