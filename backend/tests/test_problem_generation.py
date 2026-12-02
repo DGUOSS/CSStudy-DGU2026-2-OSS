@@ -239,6 +239,8 @@ class FakeModel:
             return SolverOutput(
                 item_id="x", reasoning="교안", answer="1", confidence=1.0, is_ambiguous=False
             )
+        if schema is g.SolverBrief:
+            return g.SolverBrief(basis="교안", answer="1", confidence=1.0, is_ambiguous=False)
         return Review(
             item_id="x",
             verdict=self.verdict,
@@ -575,3 +577,21 @@ def test_course_daily_cap_across_chapters(monkeypatch):
     monkeypatch.setattr(g, "_now", lambda: 1_795_568_400.0)
     started = sum(g._reserve(7, chapter) for chapter in range(1, g.COURSE_DAILY_RUNS + 6))
     assert started == g.COURSE_DAILY_RUNS
+
+
+def test_solver_asks_only_brief_basis(monkeypatch):
+    """다시 풀기는 풀이 과정을 길게 요구하지 않는다(Haiku가 reasoning_extraction으로 거절함)."""
+    seen = {}
+
+    def fake_call(role, prompt, schema):
+        seen["prompt"], seen["schema"] = prompt, schema
+        return g.SolverBrief(basis="p.1 정의", answer="2", confidence=0.9, is_ambiguous=False)
+
+    monkeypatch.setattr(g, "_call", fake_call)
+    monkeypatch.setattr("qgen.agents.strip_answer", lambda q: {"stem": q.stem})
+    q = _question(1, ["A"])
+    s = g.solver(q, [])
+    assert seen["schema"] is g.SolverBrief
+    assert "풀이 과정을 길게 쓰지 않는다" in seen["prompt"] and "한 단계씩" not in seen["prompt"]
+    assert isinstance(s, SolverOutput) and s.reasoning == "p.1 정의" and s.answer == "2"
+    assert s.item_id == q.item_id

@@ -8,6 +8,7 @@ question-ai/ 는 생성기 담당 코드라 여기서 고치지 않는다. 사�
 - 검사: qgen.checks.run 뒤에 사이트 검사(근거 문장 대조, 개념 이름 정확히 일치)를 더한다
 """
 
+import json
 import logging
 import re
 import threading
@@ -221,13 +222,50 @@ def generator(
     return q
 
 
+class SolverBrief(BaseModel):
+    """정답을 모르는 상태에서 다시 풀기. 풀이 과정을 길게 받지 않는다.
+
+    qgen 원래 프롬프트는 풀이 과정(reasoning)을 단계별로 길게 쓰게 하는데, Haiku는 이를
+    추론 과정 추출(reasoning_extraction)로 보고 거절해 문제 생성이 전부 실패했다(11/28 확인).
+    그래서 근거를 한두 문장으로만 받는다. 검토 단계에는 qgen의 SolverOutput 모양으로 넘긴다."""
+
+    basis: str = Field(description="정답의 근거: 강의자료 위치와 핵심 이유를 한두 문장으로")
+    answer: str = Field(description="객관식은 보기 번호, 나머지는 답안 내용")
+    confidence: float = Field(description="0~1")
+    is_ambiguous: bool = Field(
+        description="조건이 부족하거나 정답이 여럿이거나 강의자료로 풀 수 없으면 true"
+    )
+
+
+SOLVER_PROMPT = """너는 시험을 푸는 학생이다. 아래 강의자료만 근거로 문제를 풀어라.
+
+- basis: 정답의 근거가 되는 강의자료 위치(쪽)와 핵심 이유를 한두 문장으로 쓴다. 풀이 과정을 길게 쓰지 않는다.
+- answer: 객관식은 번호, 나머지는 답안 내용. basis와 맞아야 한다.
+- confidence: 0~1.
+- is_ambiguous: 조건이 부족하거나, 정답이 여러 개 가능하거나, 강의자료로 풀 수 없으면 true.
+
+## 문제
+{question}
+
+## 강의자료
+{chunks}"""
+
+
 def solver(q: SiteQuestion, chunks: list[Chunk]) -> SolverOutput:
     from qgen.agents import strip_answer  # 정답·해설·근거·개념은 빼고 문제와 보기만
 
-    prompt = render_prompt("solver", question=strip_answer(q), chunks=format_chunks(chunks))
-    s = _call("solver", prompt, SolverOutput)
-    s.item_id = q.item_id
-    return s
+    question = strip_answer(q)
+    if not isinstance(question, str):
+        question = json.dumps(question, ensure_ascii=False, indent=1)
+    prompt = SOLVER_PROMPT.format(question=question, chunks=format_chunks(chunks))
+    b = _call("solver", prompt, SolverBrief)
+    return SolverOutput(
+        item_id=q.item_id,
+        reasoning=b.basis,
+        answer=b.answer,
+        confidence=b.confidence,
+        is_ambiguous=b.is_ambiguous,
+    )
 
 
 def reviewer(
