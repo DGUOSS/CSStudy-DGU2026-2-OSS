@@ -13,18 +13,19 @@ import { type Entry, type Problem } from './quizTypes'
 
 /** 퀴즈(/study/courses/:courseId/quiz?chapters=1,2): 문제를 받아 풀이 → 결과 화면으로 이어진다. */
 export function StudyQuizPage() {
+  const courseId = Number(useParams().courseId)
+  const [params] = useSearchParams()
+  const chapters = params.get('chapters') ?? ''
   return (
     <AppShell>
-      <QuizLoader />
+      <QuizLoader key={`${courseId}-${chapters}`} courseId={courseId} chapters={chapters} />
     </AppShell>
   )
 }
 
-function QuizLoader() {
-  const courseId = Number(useParams().courseId)
-  const [params] = useSearchParams()
+function QuizLoader({ courseId, chapters }: { courseId: number; chapters: string }) {
   const qc = useQueryClient()
-  const chapterIds = (params.get('chapters') ?? '')
+  const chapterIds = chapters
     .split(',')
     .map(Number)
     .filter((n) => Number.isInteger(n) && n > 0)
@@ -33,7 +34,7 @@ function QuizLoader() {
   // round: 새 문제로 다시 받을 때 올린다. retry: 틀린·건너뛴 문제만 다시 풀 때의 문제 목록
   const [round, setRound] = useState(0)
   const [retry, setRetry] = useState<Problem[] | null>(null)
-  const [finished, setFinished] = useState<Entry[] | null>(null)
+  const [finished, setFinished] = useState<{ problems: Problem[]; entries: Entry[] } | null>(null)
 
   const per = Math.ceil(QUIZ_TOTAL / Math.max(chapterIds.length, 1))
   const fetched = useQuery({
@@ -117,16 +118,21 @@ function QuizLoader() {
     <>
       {back}
       {finished ? (
-    <QuizResult
-      key={sessionKey}
-      courseId={courseId}
-      problems={problems}
-      entries={finished}
-      onRetry={retryProblems}
-      onRestart={restartFresh}
-    />
-  ) : (
-    <QuizSolve key={sessionKey} problems={problems} onFinish={setFinished} />
+        <QuizResult
+          key={sessionKey}
+          courseId={courseId}
+          problems={finished.problems}
+          entries={finished.entries}
+          onRetry={retryProblems}
+          onRestart={restartFresh}
+        />
+      ) : (
+        <QuizSolve
+          key={sessionKey}
+          initialProblems={problems}
+          isReview={retry !== null}
+          onFinish={(problems, entries) => setFinished({ problems, entries })}
+        />
       )}
     </>
   )
