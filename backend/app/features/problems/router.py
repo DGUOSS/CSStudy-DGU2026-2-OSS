@@ -183,7 +183,7 @@ def submit_attempt(
         )
     )
     session.commit()
-    schedule_if_low(background_tasks, session, chapter.course_id, user.id, chapter.id)
+    schedule_if_low(background_tasks, session, chapter.course_id, user.id, chapter.id, problem.id)
     after = concept_states(session, user.id, ids)
 
     source = None
