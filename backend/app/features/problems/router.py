@@ -1,5 +1,7 @@
 """챕터 목록, 문제 출제, 채점."""
 
+from typing import Annotated
+
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlmodel import func, select
@@ -124,13 +126,15 @@ def next_problems(
     chapter_id: int,
     session: SessionDep,
     user: CurrentUser,
-    background_tasks: BackgroundTasks,
     count: int = Query(default=5, ge=1, le=20),
+    unanswered_only: bool = False,
+    exclude_ids: Annotated[list[int] | None, Query()] = None,
 ) -> list[ProblemOut]:
     """다음에 풀 문제를 고른다.
 
     우선순위: ① 아직 한 번도 안 나온 개념이 들어간 문제 ② 아직 안 푼 문제
     ③ 숙련도가 낮은 개념의 문제. 같으면 id 순.
+    이어 풀 때는 이미 푼 문제와 현재 퀴즈에 포함된 문제를 뺄 수 있다.
     """
     chapter = session.get(Chapter, chapter_id)
     if chapter is None:
@@ -139,9 +143,15 @@ def next_problems(
     problems = session.exec(
         select(Problem).where(Problem.chapter_id == chapter_id, Problem.qtype == "mcq")
     ).all()  # 퀴즈는 객관식만(서술형은 종이 시험에서)
-    picked = pick_problems(session, user.id, list(problems), count)
+    excluded = set(exclude_ids or [])
+    picked = pick_problems(
+        session,
+        user.id,
+        [p for p in problems if p.id not in excluded],
+        count,
+        unanswered_only=unanswered_only,
+    )
     concepts = _concepts_of(session, [p.id for p in picked])
-    schedule_if_low(background_tasks, session, chapter.course_id, user.id, chapter.id)
 
     return [
         ProblemOut(

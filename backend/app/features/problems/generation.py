@@ -497,7 +497,7 @@ def schedule_if_low(
         background_tasks.add_task(_replenish_background, course_id, user_id, chapter_id, focus)
 
 
-FOCUS_SIZE = 2  # 풀던 문제의 개념이 없을 때(목록을 열었을 때) 고르는 약한 개념 수
+FOCUS_SIZE = 2  # 풀던 문제의 개념이 없을 때 고르는 약한 개념 수
 
 
 def focus_concepts(
@@ -699,12 +699,13 @@ def generate_for_course(
         report.note = "교안과 개념이 연결된 챕터가 없음"
         return report
     chapter, material = target
-    report.chapter_id, report.chapter_title = chapter.id, chapter.title
+    chapter_id, chapter_title, material_id = chapter.id, chapter.title, material.id
+    report.chapter_id, report.chapter_title = chapter_id, chapter_title
     concepts = list(session.exec(select(Concept).where(Concept.chapter_id == chapter.id)).all())
     if not concepts:
         report.note = "챕터에 개념이 없음"
         return report
-    by_name = {c.name: c for c in concepts}
+    by_name = {c.name: c.id for c in concepts}
     concept_names = list(by_name)
     chunks = lecture_chunks(material, course_id)
     if not chunks:
@@ -730,9 +731,9 @@ def generate_for_course(
     ]
     # 보충은 학생이 풀고 있는 개념(focus)으로만 만든다. 처음 채우기는 단원 개념을 돌아가며
     plan_names = [c for c in (focus or []) if c in by_name] or concept_names
-    for i, item in enumerate(plan_items(plan_names, chapter.title, n)):
+    for i, item in enumerate(plan_items(plan_names, chapter_title, n)):
         concept = plan_names[i % len(plan_names)]
-        ctx = retriever.search_many([concept, chapter.title], k=RETRIEVAL_TOP_K)
+        ctx = retriever.search_many([concept, chapter_title], k=RETRIEVAL_TOP_K)
         try:
             res = run_item(item, ctx, profile, examples, concept_names, existing)
         except (GenerationCallFailed, LLMNotConfigured) as e:
@@ -749,13 +750,13 @@ def generate_for_course(
             res.reason = "근거 문장 위치를 찾지 못함"
             continue
         problem = Problem(
-            chapter_id=chapter.id,
+            chapter_id=chapter_id,
             question=q.stem.strip(),
             choices=q.choices or [],
             answer_index=int(q.answer.strip()) - 1,
             explanation=q.explanation.strip(),
             evidence=q.evidence.strip(),
-            source_material_id=material.id,
+            source_material_id=material_id,
             source_page=src.source.page,
             origin="llm",
             qtype="mcq",
@@ -763,9 +764,10 @@ def generate_for_course(
         session.add(problem)
         session.flush()
         for name in dict.fromkeys(q.concepts):
-            session.add(ProblemConcept(problem_id=problem.id, concept_id=by_name[name].id))
+            session.add(ProblemConcept(problem_id=problem.id, concept_id=by_name[name]))
         existing.append((problem.question, normalize(problem.evidence)))
+        # 다음 문항을 만드는 동안에도 이 문항과 개념을 조회할 수 있게 한다.
+        session.commit()
         res.saved, res.page = True, src.source.page
         report.saved += 1
-    session.commit()
     return report

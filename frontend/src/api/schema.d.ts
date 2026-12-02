@@ -281,6 +281,7 @@ export interface paths {
          *
          *     우선순위: ① 아직 한 번도 안 나온 개념이 들어간 문제 ② 아직 안 푼 문제
          *     ③ 숙련도가 낮은 개념의 문제. 같으면 id 순.
+         *     이어 풀 때는 이미 푼 문제와 현재 퀴즈에 포함된 문제를 뺄 수 있다.
          */
         get: operations["next_problems_api_v1_chapters__chapter_id__problems_get"];
         put?: never;
@@ -3963,6 +3964,8 @@ export interface operations {
         parameters: {
             query?: {
                 count?: number;
+                unanswered_only?: boolean;
+                exclude_ids?: number[] | null;
             };
             header?: never;
             path: {
