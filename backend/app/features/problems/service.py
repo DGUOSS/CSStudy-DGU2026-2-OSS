@@ -19,7 +19,12 @@ def concepts_of(session: Session, problem_ids: list[int]) -> dict[int, list[Conc
 
 
 def pick_problems(
-    session: Session, user_id: int, problems: list[Problem], count: int
+    session: Session,
+    user_id: int,
+    problems: list[Problem],
+    count: int,
+    *,
+    unanswered_only: bool = False,
 ) -> list[Problem]:
     """다음에 풀 문제를 고른다.
 
@@ -48,7 +53,7 @@ def pick_problems(
 
     picked: list[Problem] = []
     seen_now: set[int] = set()
-    pool = sorted(problems, key=priority)
+    pool = sorted((p for p in problems if not unanswered_only or p.id not in solved), key=priority)
     while pool and len(picked) < count:
         best = next(
             (

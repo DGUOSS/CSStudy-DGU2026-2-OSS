@@ -5,9 +5,10 @@ import importlib
 import pytest
 from fastapi import BackgroundTasks
 from qgen.schemas import Chunk, ExamProfile, PlannedItem, Review, SolverOutput, SourceRef
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from app.core.config import settings
+from app.features.misconceptions import service as misconceptions
 from app.features.problems import generation as g
 from app.features.problems.generation import (
     SiteQuestion,
@@ -86,6 +87,32 @@ def _link_lecture(session, data):
     session.add(ch)
     session.commit()
     return m
+
+
+def test_refill_is_only_scheduled_after_an_attempt(
+    session, course_with_problems, monkeypatch, login, enroll
+):
+    data = course_with_problems
+    client = login()
+    enroll(data["course"].subject_id)
+    user_id = client.get("/api/v1/auth/me").json()["id"]
+    course_id, chapter_id = data["course"].id, data["chapter"].id
+    _, second, third = [p.id for p in data["problems"]]
+    _low_stock(session, data, user_id)
+    monkeypatch.setattr(settings, "anthropic_api_key", "test-key")
+    calls = []
+    monkeypatch.setattr(g, "_replenish_background", lambda *args: calls.append(args))
+
+    url = f"/api/v1/chapters/{chapter_id}/problems"
+    assert client.get(url).status_code == 200
+    response = client.get(url, params={"unanswered_only": "true", "exclude_ids": third})
+    assert response.status_code == 200
+    assert [p["id"] for p in response.json()] == [second]
+    assert not calls and chapter_id not in g._guards
+
+    response = client.post(f"/api/v1/problems/{second}/attempts", json={"chosen_index": 1})
+    assert response.status_code == 200
+    assert calls == [(course_id, user_id, chapter_id, ["B"])]
 
 
 def test_chapter_runs_out_while_course_has_many_left(session, course_with_problems, monkeypatch):
@@ -289,6 +316,43 @@ def test_generation_saves_reviewed_questions_with_source_and_concept(
     gen_prompt = model.prompts[0][1]
     assert gen_prompt.startswith("<generator>") and "개념 목록:\n- A\n- B" in gen_prompt
     assert model.prompts[2][1].startswith("<reviewer>") and "concepts" in model.prompts[2][1]
+
+
+def test_generation_keeps_committed_questions_when_later_question_fails(
+    session, course_with_problems, monkeypatch, fake_prompts
+):
+    data = course_with_problems
+    _with_material(session, data)
+    concept_id = data["b"].id
+    spawned = []
+
+    def record_spawn(bind, ids):
+        with Session(bind) as reader:
+            links = reader.exec(
+                select(ProblemConcept).where(ProblemConcept.problem_id.in_(ids))
+            ).all()
+            assert [(link.problem_id, link.concept_id) for link in links] == [(ids[0], concept_id)]
+        spawned.append(ids)
+
+    def question(n):
+        if n == 3:
+            raise RuntimeError("세 번째 문항에서 중단")
+        return _question(n, ["B"])
+
+    monkeypatch.setattr(settings, "anthropic_api_key", "test-key")
+    monkeypatch.setattr(misconceptions, "spawn", record_spawn)
+    monkeypatch.setattr(g, "_parse", FakeModel(question))
+
+    with pytest.raises(RuntimeError, match="세 번째 문항에서 중단"):
+        generate_for_course(session, data["course"].id, 42)
+    session.rollback()
+
+    with Session(session.get_bind()) as reader:
+        saved = reader.exec(
+            select(Problem).where(Problem.origin == "llm").order_by(Problem.id)
+        ).all()
+        assert [p.question for p in saved] == [_question(n, ["B"]).stem for n in (1, 2)]
+        assert spawned == [[p.id] for p in saved]
 
 
 def test_unlisted_concept_is_sent_back_for_revision(

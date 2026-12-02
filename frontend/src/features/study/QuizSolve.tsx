@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Check, ChevronLeft, ChevronRight, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api, unwrap } from '@/api/client'
 import { ErrorText } from '@/components/States'
 import { pct } from '@/features/mastery/queries'
@@ -12,14 +12,18 @@ import { emptyEntries, type Entry, type Problem, type Result, statusOf } from '.
 
 /** 풀이 화면: 문제 번호로 아무 문제나 오갈 수 있고, 건너뛰기·정답 확인을 한다. */
 export function QuizSolve({
-  problems,
+  initialProblems,
+  isReview,
   onFinish,
 }: {
-  problems: Problem[]
-  onFinish: (entries: Entry[]) => void
+  initialProblems: Problem[]
+  isReview: boolean
+  onFinish: (problems: Problem[], entries: Entry[]) => void
 }) {
-  const [entries, setEntries] = useState<Entry[]>(() => emptyEntries(problems))
+  const [problems, setProblems] = useState(initialProblems)
+  const [entries, setEntries] = useState<Entry[]>(() => emptyEntries(initialProblems))
   const [cur, setCur] = useState(0)
+  const [lastAnsweredChapter, setLastAnsweredChapter] = useState<number | null>(null)
   const last = problems.length - 1
   const entry = entries[cur]
   const problem = problems[cur]
@@ -28,11 +32,17 @@ export function QuizSolve({
     base.map((e, j) => (j === i ? { ...e, ...p } : e))
   const unresolved = (list: Entry[]) => list.map((e, i) => (statusOf(e) === 'open' ? i : -1)).filter((i) => i >= 0)
 
-  /** 다음 문제로. 마지막이면 안 푼 문제로 돌아가고, 전부 끝났으면 결과로 간다. */
+  const refillChapter = isReview ? null : lastAnsweredChapter
+  const finish = () => onFinish(problems, entries)
+
+  /** 마지막 번호까지 갔으면 아직 풀거나 건너뛰지 않은 문제로 돌아간다. */
   const goNext = (list: Entry[]) => {
     if (cur < last) return setCur(cur + 1)
     const rest = unresolved(list)
-    if (rest.length === 0) return onFinish(list)
+    if (rest.length === 0) {
+      if (refillChapter === null) onFinish(problems, list)
+      return
+    }
     setCur(rest[0])
   }
 
@@ -44,8 +54,10 @@ export function QuizSolve({
           body: { chosen_index: chosen },
         }),
       ),
-    onSuccess: (result, { index }) =>
-      setEntries((cur) => patch(index, { result, skipped: false }, cur)),
+    onSuccess: (result, { index }) => {
+      setEntries((current) => patch(index, { result, skipped: false }, current))
+      setLastAnsweredChapter(problems[index].chapter_id)
+    },
   })
 
   const choose = (i: number) => {
@@ -58,6 +70,12 @@ export function QuizSolve({
     goNext(next)
   }
   const allResolved = unresolved(entries).length === 0
+  const waitingForRefill = allResolved && refillChapter !== null
+  const continueWith = (next: Problem[]) => {
+    setProblems([...problems, ...next])
+    setEntries([...entries, ...emptyEntries(next)])
+    setCur(problems.length)
+  }
 
   return (
     <>
@@ -70,9 +88,8 @@ export function QuizSolve({
         </div>
         <button
           type="button"
-          disabled={!allResolved}
-          onClick={() => onFinish(entries)}
-          title={allResolved ? '' : '모든 문제를 풀거나 건너뛰면 결과를 볼 수 있어요'}
+          disabled={submit.isPending}
+          onClick={finish}
           className="h-10 cursor-pointer rounded-full border border-navy px-5 text-sm font-bold text-navy hover:bg-navy-tint disabled:cursor-not-allowed disabled:opacity-40"
         >
           결과 보기
@@ -87,6 +104,14 @@ export function QuizSolve({
       </span>
 
       <Navigator entries={entries} cur={cur} onJump={setCur} />
+
+      {waitingForRefill && (
+        <QuizRefill
+          chapterId={refillChapter}
+          excludeIds={problems.filter((p) => p.chapter_id === refillChapter).map((p) => p.id)}
+          onContinue={continueWith}
+        />
+      )}
 
       <section className="flex flex-col gap-5 rounded-2xl border border-home-line bg-white p-6">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -164,20 +189,23 @@ export function QuizSolve({
           </button>
           <span className="flex-1" />
           {entry.result ? (
-            <button
-              type="button"
-              onClick={() => goNext(entries)}
-              className="inline-flex h-11 cursor-pointer items-center gap-1 rounded-full bg-navy px-6 text-[15px] font-bold text-white hover:bg-navy-deep"
-            >
-              {cur === last && allResolved ? '결과 보기' : '다음 문제'}
-              <ChevronRight size={16} />
-            </button>
+            (cur !== last || !waitingForRefill) && (
+              <button
+                type="button"
+                onClick={() => goNext(entries)}
+                className="inline-flex h-11 cursor-pointer items-center gap-1 rounded-full bg-navy px-6 text-[15px] font-bold text-white hover:bg-navy-deep"
+              >
+                {cur === last && allResolved ? '결과 보기' : '다음 문제'}
+                <ChevronRight size={16} />
+              </button>
+            )
           ) : (
             <>
               <button
                 type="button"
+                disabled={submit.isPending}
                 onClick={skip}
-                className="inline-flex h-11 cursor-pointer items-center gap-1 rounded-full bg-gold-soft px-5 text-[15px] font-bold hover:bg-gold"
+                className="inline-flex h-11 cursor-pointer items-center gap-1 rounded-full bg-gold-soft px-5 text-[15px] font-bold hover:bg-gold disabled:cursor-not-allowed disabled:opacity-40"
               >
                 건너뛰기
                 <ChevronRight size={16} />
@@ -195,8 +223,72 @@ export function QuizSolve({
         </div>
         {entry.result && <Explanation result={entry.result} />}
       </section>
-
     </>
+  )
+}
+
+const REFILL_INTERVAL_MS = 20_000
+const REFILL_WAIT_MS = 10 * 60_000
+
+function QuizRefill({
+  chapterId,
+  excludeIds,
+  onContinue,
+}: {
+  chapterId: number
+  excludeIds: number[]
+  onContinue: (problems: Problem[]) => void
+}) {
+  const [expired, setExpired] = useState(false)
+
+  const refill = useQuery({
+    queryKey: ['study-quiz-refill', chapterId, excludeIds],
+    queryFn: ({ signal }) =>
+      unwrap(
+        api.GET('/api/v1/chapters/{chapter_id}/problems', {
+          params: {
+            path: { chapter_id: chapterId },
+            query: { unanswered_only: true, exclude_ids: excludeIds },
+          },
+          cache: 'no-store',
+          signal,
+        }),
+      ),
+    enabled: !expired,
+    gcTime: 0,
+    refetchInterval: (query) => (query.state.data?.length ? false : REFILL_INTERVAL_MS),
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+  })
+  const available = refill.data ?? []
+  const ready = !expired && available.length > 0
+  useEffect(() => {
+    if (ready) return
+    const timeout = window.setTimeout(() => setExpired(true), REFILL_WAIT_MS)
+    return () => window.clearTimeout(timeout)
+  }, [ready])
+
+  return (
+    <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-home-line bg-white p-5">
+      <p role="status" className="text-sm text-ink-2">
+        {ready
+          ? '새 문제가 준비됐어요.'
+          : expired
+            ? '지금은 새 문제가 없어요. 복습하거나 나중에 다시 와 주세요.'
+            : '새 문제를 만들고 있어요 (1~2분)'}
+      </p>
+      {ready && (
+        <button
+          type="button"
+          onClick={() => onContinue(available)}
+          className="h-11 cursor-pointer rounded-full bg-navy px-6 text-[15px] font-bold text-white hover:bg-navy-deep"
+        >
+          새 문제 풀기
+        </button>
+      )}
+    </section>
   )
 }
 
