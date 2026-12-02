@@ -120,7 +120,7 @@ def test_chapter_runs_out_while_course_has_many_left(session, course_with_proble
     assert unanswered_count(session, cid, 42) == 12  # 강좌 전체로는 많음
     tasks = BackgroundTasks()
     schedule_if_low(tasks, session, cid, 42, ch.id)
-    assert len(tasks.tasks) == 1 and tasks.tasks[0].args == (cid, 42, ch.id)
+    assert len(tasks.tasks) == 1 and tasks.tasks[0].args[:3] == (cid, 42, ch.id)
     tasks2 = BackgroundTasks()
     schedule_if_low(tasks2, session, cid, 42, other.id)  # 다른 단원은 아직 충분 + 교안 없음
     assert len(tasks2.tasks) == 0
@@ -595,3 +595,35 @@ def test_solver_asks_only_brief_basis(monkeypatch):
     assert "풀이 과정을 길게 쓰지 않는다" in seen["prompt"] and "한 단계씩" not in seen["prompt"]
     assert isinstance(s, SolverOutput) and s.reasoning == "p.1 정의" and s.answer == "2"
     assert s.item_id == q.item_id
+
+
+def test_focus_is_concept_of_problem_being_solved(session, course_with_problems):
+    """보충은 학생이 풀고 있는 개념으로: 방금 푼 문제 → 최근에 푼 문제 → 약한 개념 순."""
+    data = course_with_problems
+    ch = data["chapter"].id
+    p_b = data["problems"][1]  # 개념 B
+    assert g.focus_concepts(session, 42, ch, p_b.id) == ["B"]
+    # 문제를 안 줬으면 그 단원에서 가장 최근에 푼 문제의 개념
+    session.add(
+        Attempt(user_id=42, problem_id=data["problems"][0].id, chosen_index=0, correct=False)
+    )
+    session.commit()
+    assert g.focus_concepts(session, 42, ch) == ["A"]
+    # 푼 기록이 없으면 숙련도가 낮은 개념(둘 다 같으면 id 순)
+    assert g.focus_concepts(session, 7, ch) == ["A", "B"]
+
+
+def test_generation_plans_only_focus_concepts(session, course_with_problems, monkeypatch):
+    data = course_with_problems
+    _with_material(session, data)
+    seen = {}
+
+    def plan(names, title, n):
+        seen["names"] = names
+        return []
+
+    monkeypatch.setattr(g, "plan_items", plan)
+    generate_for_course(session, data["course"].id, 42, data["chapter"].id, focus=["B"])
+    assert seen["names"] == ["B"]
+    generate_for_course(session, data["course"].id, 42, data["chapter"].id)
+    assert seen["names"] == ["A", "B"]  # 처음 채우기는 단원 개념 전체를 돌아가며

@@ -480,8 +480,10 @@ def schedule_if_low(
     course_id: int,
     user_id: int,
     chapter_id: int,
+    problem_id: int | None = None,
 ) -> None:
     """학생이 푸는 단원에서 안 푼 객관식이 LOW_STOCK 이하이면 그 단원에 문제를 보충한다.
+    새 문제는 학생이 지금 풀고 있는 개념으로 만든다(focus_concepts).
     (예전에는 강좌 전체 기준이라, 문제가 많은 강좌는 한 단원을 다 풀어도 같은 문제만 반복됐다)"""
     if not settings.anthropic_api_key:
         return
@@ -491,16 +493,52 @@ def schedule_if_low(
     if chapter is None or _source_material(session, chapter) is None:
         return  # 교안이 연결되지 않은 단원은 만들 수 없음(자리도 잡지 않는다)
     if _reserve(course_id, chapter_id):
-        background_tasks.add_task(_replenish_background, course_id, user_id, chapter_id)
+        focus = focus_concepts(session, user_id, chapter_id, problem_id)
+        background_tasks.add_task(_replenish_background, course_id, user_id, chapter_id, focus)
 
 
-def _replenish_background(course_id: int, user_id: int, chapter_id: int) -> None:
+FOCUS_SIZE = 2  # 풀던 문제의 개념이 없을 때(목록을 열었을 때) 고르는 약한 개념 수
+
+
+def focus_concepts(
+    session: Session, user_id: int, chapter_id: int, problem_id: int | None = None
+) -> list[str]:
+    """보충할 문제의 개념: 방금 푼 문제의 개념. 없으면 이 단원에서 가장 최근에 푼 문제의 개념,
+    그것도 없으면 숙련도가 가장 낮은 개념 FOCUS_SIZE개."""
+    from app.features.mastery.service import concept_states
+
+    if problem_id is None:
+        problem_id = session.exec(
+            select(Attempt.problem_id)
+            .join(Problem, Problem.id == Attempt.problem_id)
+            .where(Attempt.user_id == user_id, Problem.chapter_id == chapter_id)
+            .order_by(Attempt.id.desc())  # type: ignore[union-attr]
+        ).first()
+    if problem_id is not None:
+        names = session.exec(
+            select(Concept.name)
+            .join(ProblemConcept, ProblemConcept.concept_id == Concept.id)
+            .where(ProblemConcept.problem_id == problem_id, Concept.chapter_id == chapter_id)
+        ).all()
+        if names:
+            return list(names)
+    concepts = session.exec(select(Concept).where(Concept.chapter_id == chapter_id)).all()
+    states = concept_states(session, user_id, [c.id for c in concepts])
+    weakest = sorted(concepts, key=lambda c: (states[c.id].mastery, c.id))
+    return [c.name for c in weakest[:FOCUS_SIZE]]
+
+
+def _replenish_background(
+    course_id: int, user_id: int, chapter_id: int, focus: list[str] | None = None
+) -> None:
     saved: int | None = None
     with _lock_for(course_id):
         try:
             with Session(engine) as session:
                 if unanswered_count(session, course_id, user_id, chapter_id) <= LOW_STOCK:
-                    report = generate_for_course(session, course_id, user_id, chapter_id)
+                    report = generate_for_course(
+                        session, course_id, user_id, chapter_id, focus=focus
+                    )
                     saved = report.saved
                     for it in report.items:
                         if not it.saved:
@@ -647,6 +685,7 @@ def generate_for_course(
     user_id: int,
     chapter_id: int | None = None,
     n: int = REFILL_SIZE,
+    focus: list[str] | None = None,
 ) -> GenerationReport:
     """검토를 통과한 객관식을 저장하고 문항별 결과를 돌려준다. chapter_id를 주면 그 챕터로."""
     report = GenerationReport(course_id)
@@ -689,8 +728,10 @@ def generate_for_course(
         (p.question.strip(), normalize(p.evidence or ""))
         for p in session.exec(select(Problem).where(Problem.chapter_id == chapter.id)).all()
     ]
-    for i, item in enumerate(plan_items(concept_names, chapter.title, n)):
-        concept = concept_names[i % len(concept_names)]
+    # 보충은 학생이 풀고 있는 개념(focus)으로만 만든다. 처음 채우기는 단원 개념을 돌아가며
+    plan_names = [c for c in (focus or []) if c in by_name] or concept_names
+    for i, item in enumerate(plan_items(plan_names, chapter.title, n)):
+        concept = plan_names[i % len(plan_names)]
         ctx = retriever.search_many([concept, chapter.title], k=RETRIEVAL_TOP_K)
         try:
             res = run_item(item, ctx, profile, examples, concept_names, existing)
